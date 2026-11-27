@@ -4928,15 +4928,32 @@ public class SceneGraph {
 
 
 	public void setTileFlags(List<SceneTile> tiles) {
+		if (tiles.isEmpty()) {
+			return;
+		}
 		ToolType currentTool = Options.currentTool.get();
-		Options.currentTool.set(ToolType.MODIFY_HEIGHT);
+		Options.currentTool.set(ToolType.SET_FLAGS);
 		if (!this.currentStateCorrect()) {
 			initChanges();
 		}
-		int flag = Options.tileFlags.get().encode();
-		tiles.stream().forEach(tile -> getMapRegion().tileFlags[tile.plane][tile.positionX][tile.positionY] = (byte) flag);
+		FlagChange change = (FlagChange) currentState.orElseThrow();
+		MapRegion region = getMapRegion();
+		byte flag = Options.tileFlags.get().encode();
+		for (SceneTile tile : tiles) {
+			int plane = tile.plane;
+			int x = tile.positionX;
+			int y = tile.positionY;
+			if (region.tileFlags[plane][x][y] == flag) {
+				continue;
+			}
+			FlagState state = new FlagState(x, y, plane);
+			state.preserve();
+			change.preserveTileState(state);
+			region.tileFlags[plane][x][y] = flag;
+			tile.hasUpdated = true;
+		}
 
-		getMapRegion().updateTiles();
+		region.updateTiles();
 
 		SceneGraph.commitChanges();
 		Options.currentTool.set(currentTool);

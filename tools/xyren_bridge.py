@@ -114,7 +114,7 @@ class Workspace:
                 shutil.rmtree(archive.parent)
         self.exports.clear()
 
-    def change_base(self, key):
+    def open_destination(self, key):
         require(key in self.specs and self.specs[key]['kind'] == 'native', 'Destination base must be a native cache')
         configured = {**copy.deepcopy(self.specs), 'xyren': copy.deepcopy(self.specs[key])}
         candidate = self.Sources(configured)
@@ -126,8 +126,31 @@ class Workspace:
         except Exception:
             candidate.close()
             raise
+        return candidate, projects
+
+    def change_base(self, key):
+        candidate, projects = self.open_destination(key)
         self.close()
         self.base, self.sources, self.projects, self.project = key, candidate, projects, None
+        self.palettes.clear()
+
+    def rebase(self, body):
+        identifier = body.get('project') or self.project
+        require(identifier is not None, 'Select a project first')
+        candidate, projects = self.open_destination(self.base)
+        try:
+            expected = body.get('revision') or projects._load(identifier)['revision']
+            result = projects.rebase(identifier, expected, apply=body.get('apply', False),
+                                     target_identity=body.get('target_identity'), resolutions=body.get('resolutions'))
+            if result['applied']:
+                previous = self.sources
+                self.sources, self.projects, self.project = candidate, projects, identifier
+                self.palettes.clear()
+                previous.close()
+            return result
+        finally:
+            if self.sources is not candidate:
+                candidate.close()
 
     def source_list(self):
         rows = []
@@ -307,7 +330,9 @@ class Workspace:
             try:
                 reader_resources(self.tools/'XyrenClient2')
             except ValueError as error:
-                if not str(error).startswith('client resource changed; rebuild the converter runtime:'):
+                message = str(error)
+                if message != 'client resources changed; rebuild the converter runtime' and not message.startswith(
+                        'client resource changed; rebuild the converter runtime:'):
                     raise
                 self.progress('Refreshing the private sealed codec runtime')
                 build(stage/'runtime')
@@ -479,17 +504,7 @@ class Workspace:
         if action == 'import':
             self.project = self.projects.import_project(body['document'], body.get('name'))['id']
             return self.summary()
-        if action == 'rebase':
-            identifier = body.get('project') or self.project
-            require(identifier is not None, 'Select a project first')
-            if not body.get('apply', False):
-                self.change_base(self.base)
-            expected = body.get('revision') or self.projects._load(identifier)['revision']
-            result = self.projects.rebase(identifier, expected, apply=body.get('apply', False),
-                                          target_identity=body.get('target_identity'), resolutions=body.get('resolutions'))
-            self.project = identifier
-            self.palettes.clear()
-            return result
+        if action == 'rebase': return self.rebase(body)
         if action == 'export_cache': return self.cache_export(body)
         if action == 'download':
             token = body['token']

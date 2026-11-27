@@ -138,8 +138,12 @@ class WorkspaceTest(unittest.TestCase):
         self.assertTrue(any(o['key']==key for o in self.w.view('draft',[12850])['regions']['12850']['objects']))
 
     def test_emps_destination_rewrites_namespace_without_mutating_either_cache(self):
+        xyren_palette = self.w.view('draft',[12850])['palettes']['xyren']
         self.w.dispatch('base',{'source':'reference'})
         self.project = self.w.dispatch('create',{'name':'Emps destination'})
+        emps_palette = self.w.view('draft',[12850])['palettes']['xyren']
+        self.assertNotEqual(emps_palette, xyren_palette)
+        self.assertEqual(emps_palette, {**self.w.dispatch('palette',{'source':'reference'}), 'source':'xyren'})
         self.copy(source='xyren-world',planes=[0])
         self.edit({'kind':'paste','x':3200,'y':3200,'plane':0})
         view = self.w.dispatch('view',{'source':'draft','regions':[12850]})
@@ -185,19 +189,38 @@ class WorkspaceTest(unittest.TestCase):
             preview = self.w.dispatch('rebase',{'project':identifier})
             self.assertTrue(preview['changed'])
             self.assertFalse(preview['applied'])
+            self.assertIsNone(self.w.project)
             resolutions = {row['id']:'draft' for row in preview['conflicts']}
             with self.assertRaisesRegex(ValueError,'changed'):
                 self.w.dispatch('rebase',{'project':identifier,'revision':preview['revision'],
                     'apply':True,'target_identity':'different','resolutions':resolutions})
+            self.assertIsNone(self.w.project)
             result = self.w.dispatch('rebase',{'project':identifier,'revision':preview['revision'],
                     'apply':True,'target_identity':preview['target_identity'],'resolutions':resolutions})
             self.assertTrue(result['applied'])
+            self.assertEqual(self.w.project, identifier)
             view = self.w.dispatch('open',{'project':identifier})
             self.assertTrue(view['has_previous'])
             self.assertEqual(self.w.view('draft',[12850])['regions']['12850']['tiles'][0][7],-80)
         finally:
             for path, raw in self.before.items():
                 if path.is_relative_to(self.native):path.write_bytes(raw)
+
+    def test_rebase_preview_keeps_the_current_project_open(self):
+        current = self.project['id']
+        other = self.w.dispatch('create', {'name': 'Review another project'})['id']
+        self.w.dispatch('open', {'project': current})
+        original = self.w.projects.path(other).read_bytes()
+        preview = self.w.dispatch('rebase', {'project': other})
+        self.assertFalse(preview['changed'])
+        self.assertFalse(preview['applied'])
+        self.assertEqual(self.w.project, current)
+        self.assertEqual(self.w.projects.path(other).read_bytes(), original)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.w.dispatch('rebase', {'project': other, 'revision': '0'*64})
+        self.assertEqual(self.w.project, current)
+        self.copy()
+        self.assertEqual(self.w.summary()['id'], current)
 
     def test_rpc_errors_are_isolated_and_the_next_request_succeeds(self):
         incoming = io.StringIO('bad json\n'+json.dumps({'id':2,'action':'summary'})+'\n'+json.dumps({'id':3,'action':'quit'})+'\n')

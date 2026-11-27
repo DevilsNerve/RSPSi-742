@@ -27,6 +27,7 @@ public final class WorldEditor {
     private BridgeClient bridge;
     private boolean busy;
     private JsonObject state, project;
+    private Source destinationBase;
     private final JLabel status = new JLabel("Connect to open Xyren, Emps World and Near Reality maps");
     private final JLabel coordinate = new JLabel(" ");
     private final JPanel controls = new JPanel();
@@ -240,21 +241,27 @@ public final class WorldEditor {
     }
     private void setState(JsonObject result) {
         state = result; project = null; base.removeAllItems(); donor.source.removeAllItems();
+        destinationBase = null;
         String baseKey = result.get("base").getAsString();
         for (JsonElement row : result.getAsJsonArray("sources")) {
             Source s = new Source(row.getAsJsonObject()); donor.source.addItem(s);
-            if (s.data.get("base").getAsBoolean()) { base.addItem(s); if (s.key.equals(baseKey)) base.setSelectedItem(s); }
+            if (s.data.get("base").getAsBoolean()) base.addItem(s);
+            if (s.key.equals(baseKey)) destinationBase = s;
         }
+        base.setSelectedItem(destinationBase);
         projects.removeAllItems();
         for (JsonElement row : result.getAsJsonArray("projects")) projects.addItem(new Project(row.getAsJsonObject()));
-        destination.canvas.load(object("regions",new JsonObject())); destination.regionLabel.setText("Create or open a project");
-        updateHistory();
+        destination.clearView("Create or open a project");
+        frame.setTitle("Xyren Map Editor — RSPSi");
+        updateHistory(); updateGhost();
     }
     private void setProject(JsonObject result) {
+        boolean sameProject = project != null && project.get("id").equals(result.get("id"));
+        if (!sameProject) destination.clearView("Loading destination project…");
         if (result.has("clipboard")) project = result;
         else {
             JsonObject next = result.deepCopy();
-            if (project != null && project.has("clipboard")) next.add("clipboard",project.get("clipboard"));
+            if (sameProject && project.has("clipboard")) next.add("clipboard",project.get("clipboard"));
             project = next;
         }
         frame.setTitle("Xyren Map Editor — "+project.get("name").getAsString());
@@ -291,12 +298,13 @@ public final class WorldEditor {
                 return rpc("summary",new JsonObject());
             }, result -> {
                 setProject(result);
-                if (operation.get("kind").getAsString().equals("paste")) {
+                String kind = operation.get("kind").getAsString();
+                if (kind.equals("paste")) {
                     destination.x.setValue(operation.get("x").getAsInt()); destination.y.setValue(operation.get("y").getAsInt());
-                } else if (operation.get("kind").getAsString().equals("create_region")) {
+                } else if (kind.equals("create_region")) {
                     int r = operation.get("region").getAsInt(); destination.x.setValue((r >> 8)*64+32); destination.y.setValue((r & 255)*64+32);
                 }
-                destination.load();
+                destination.load(kind.equals("paste") || kind.equals("create_region"));
             });
         } catch (RuntimeException error) { showError(error); }
     }
@@ -304,7 +312,7 @@ public final class WorldEditor {
         try {
             requireProject();
             if (cut && active != destination) throw new IllegalArgumentException("Cut is available in the destination project");
-            JsonObject operation = object("kind",cut ? "cut" : "copy","source",active.key(),
+            JsonObject operation = object("kind",cut ? "cut" : "copy","source",active.copyKey(),
                     "rect",rectangle(active.canvas.selection),"planes",planes(active.canvas.plane),"layers",layers());
             edit(operation);
         } catch (RuntimeException error) { showError(error); }
@@ -582,10 +590,17 @@ public final class WorldEditor {
         final JComboBox<Source> source = new JComboBox<>();
         final JSpinner x = number(3220,0,16383,1), y = number(3220,0,16383,1), plane = number(0,0,3,1);
         final JLabel regionLabel = new JLabel(" ");
+        private Source loadedDonor;
+        private Point loadedCenter;
         Pane(boolean draft) {
             this.draft = draft;
             header.add(new JLabel(draft ? "Destination project" : "Donor map"));
-            if (!draft) header.add(source);
+            if (!draft) {
+                header.add(source);
+                source.addActionListener(event -> {
+                    if (loadedDonor != source.getSelectedItem()) clearView("Load the selected donor map");
+                });
+            }
             header.add(new JLabel("X:")); header.add(x); header.add(new JLabel("Y:")); header.add(y);
             header.add(new JLabel("Plane:")); header.add(plane); button(header,"Load",this::load);
             if (!draft) button(header,"Add source",WorldEditor.this::addSource);
@@ -598,10 +613,10 @@ public final class WorldEditor {
                 status.setText((draft ? "Destination" : "Donor")+" selection: "+rect.x+", "+rect.y+" · "+rect.width+" × "+rect.height+" tiles");
             };
             canvas.picked = point -> {
-                active = this; highlight();
                 if (draft) {
                     if (point.x < 0 || point.x > 16383 || point.y < 0 || point.y > 16383) return;
                     pasteX.setValue(point.x); pasteY.setValue(point.y);
+                    objectTable.clearSelection();
                     List<JsonObject> at = canvas.objectsAt(point.x,point.y);
                     if (!at.isEmpty()) for (int i=0;i<visibleObjects.size();i++) if (visibleObjects.get(i).get("key").equals(at.get(0).get("key"))) {
                         objectTable.getSelectionModel().setSelectionInterval(i,i); objectTable.scrollRectToVisible(objectTable.getCellRect(i,0,true)); break;
@@ -610,37 +625,59 @@ public final class WorldEditor {
             };
             plane.addChangeListener(event -> { canvas.plane = value(plane); canvas.repaint(); if (draft) refreshObjects(); });
         }
-        String key() {
+        void clearView(String message) {
+            loadedDonor = null;
+            loadedCenter = null;
+            canvas.selection = null;
+            canvas.anchor = null;
+            canvas.load(object("regions",new JsonObject()));
+            regionLabel.setText(message);
+            if (draft) refreshObjects();
+        }
+        String copyKey() {
             if (draft) return "draft";
-            Source selected = (Source)source.getSelectedItem();
-            if (selected == null) throw new IllegalArgumentException("Choose a donor map"); return selected.key;
+            if (loadedDonor == null) throw new IllegalArgumentException("Load the selected donor map first");
+            return loadedDonor.key;
+        }
+        private void centerView(Point center) {
+            loadedCenter = center;
+            canvas.selection = null;
+            canvas.center(center.x,center.y);
         }
         void load() {
+            load(true);
+        }
+        void load(boolean recenter) {
             try {
                 if (state == null) throw new IllegalArgumentException("Connect to the map backend first");
                 if (draft) requireProject();
-                int wx = value(x), wy = value(y); canvas.plane = value(plane);
-                canvas.center(wx,wy);
-                String key = key(); JsonArray regions = new JsonArray();
-                Source current = draft ? (Source)base.getSelectedItem() : (Source)source.getSelectedItem();
-                int rx = wx >> 6, ry = wy >> 6;
+                Source current = draft ? destinationBase : (Source)source.getSelectedItem();
+                if (current == null) throw new IllegalArgumentException(draft ? "Choose a destination base" : "Choose a donor map");
+                String key = draft ? "draft" : current.key;
+                boolean move = recenter || loadedCenter == null;
+                Point center = move ? new Point(value(x),value(y)) : loadedCenter;
+                int rx = center.x >> 6, ry = center.y >> 6;
+                JsonArray regions = new JsonArray();
                 for (int dx=-1;dx<=1;dx++) for (int dy=-1;dy<=1;dy++) {
                     int nx = rx+dx, ny = ry+dy; if (nx < 0 || ny < 0 || nx > 255 || ny > 255) continue;
                     int region = nx*256+ny;
                     boolean authored = false;
                     if (draft && project.has("loaded_regions")) for (JsonElement row : project.getAsJsonArray("loaded_regions"))
                         if (row.getAsInt() == region) authored = true;
-                    if (current != null && current.hasRegion(region) || authored) regions.add(region);
+                    if (current.hasRegion(region) || authored) regions.add(region);
                 }
                 if (regions.size() == 0) {
                     if (!draft) throw new IllegalArgumentException("The selected region is absent from this donor map");
+                    if (move) centerView(center);
                     canvas.load(object("regions",new JsonObject())); refreshObjects();
                     regionLabel.setText("Region "+(rx*256+ry)+" is empty; paste here or create a new region");
                     status.setText("Project saved. This destination square is empty."); return;
                 }
                 submit("Reading "+key+" terrain and scenery",() -> rpc("view",object("source",key,"regions",regions)), result -> {
+                    if (move) centerView(center);
                     canvas.load(result); regionLabel.setText("Region "+(rx*256+ry)+" · "+regions.size()+" map squares · plane "+canvas.plane);
                     if (draft) { setProject(result); refreshObjects(); }
+                    else loadedDonor = current;
                     status.setText("Loaded "+key+". Drag to select an area; right-click the destination anchor.");
                 });
             } catch (RuntimeException error) { showError(error); }

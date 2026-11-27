@@ -9,6 +9,7 @@ import javafx.scene.control.*;
 import org.major.map.RenderFlags;
 
 import com.google.common.primitives.Doubles;
+import com.google.common.primitives.Ints;
 import com.jagex.Client;
 import com.jagex.map.SceneGraph;
 import com.jagex.util.BitFlag;
@@ -26,6 +27,7 @@ import com.rspsi.util.AlwaysSelectToggleGroup;
 import com.rspsi.util.ChangeListenerUtil;
 import com.rspsi.util.FXDialogs;
 
+import javafx.beans.binding.Bindings;
 import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
 import javafx.geometry.HPos;
@@ -475,6 +477,23 @@ public class MainController {
 
 	}
 
+	@FXML
+	private void setBrushSize() {
+		int minimum = (int) brushSizeSlider.getMin();
+		int maximum = (int) brushSizeSlider.getMax();
+		TextInputDialog dialog = new TextInputDialog(Integer.toString((int) brushSizeSlider.getValue()));
+		dialog.initOwner(brushSizeSlider.getScene().getWindow());
+		dialog.setTitle("Set brush size");
+		dialog.setHeaderText(String.format("Brush radius in tiles (%d–%d)", minimum, maximum));
+		TextField input = dialog.getEditor();
+		dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(
+				Bindings.createBooleanBinding(() -> {
+					Integer radius = Ints.tryParse(input.getText().strip());
+					return radius == null || radius < minimum || radius > maximum;
+				}, input.textProperty()));
+		dialog.showAndWait().ifPresent(radius -> brushSizeSlider.adjustValue(Integer.parseInt(radius.strip())));
+	}
+
 	public void onLoad(MainWindow application) {
 		initializeToolButtons();
 		loadTabs(application);
@@ -501,9 +520,7 @@ public class MainController {
 		ChangeListenerUtil.addListener(() -> SceneGraph.minimapUpdate = true, mapPane.widthProperty());
 
 		Options.brushSize.bindBidirectional(brushSizeSlider.valueProperty());
-		brushSizeTooltip.textProperty().set(Options.brushSize.get() + 1 + "");
-		ChangeListenerUtil.addListener(() -> brushSizeTooltip.textProperty().set(Options.brushSize.get() + 1 + ""),
-				Options.brushSize);
+		brushSizeTooltip.textProperty().bind(Options.brushSize.asString("Brush radius %d"));
 
 		Options.showDebug.bindBidirectional(showFPSCheckItem.selectedProperty());
 

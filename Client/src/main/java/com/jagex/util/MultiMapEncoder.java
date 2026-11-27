@@ -5,63 +5,43 @@ import java.util.Arrays;
 import java.util.List;
 
 import com.google.common.collect.Lists;
-import com.jagex.Client;
 import com.jagex.chunk.Chunk;
 import com.rspsi.misc.Vector2;
 
 public class MultiMapEncoder {
 	
 	public static byte[] encode(List<Chunk> chunks) {
-		ByteBuffer buffer = ByteBuffer.allocate(5000000);//5mb
-		buffer.putInt(chunks.size());
-		for(Chunk chunk : chunks) {
-			if(chunk.hasLoaded()) {
-				byte[] objectMap = chunk.scenegraph.saveObjects(chunk);
-				byte[] tileMap = chunk.mapRegion.save_terrain_block(chunk);
-				
-				
-				buffer.putInt(chunk.objectMapId);
-				buffer.putInt(chunk.tileMapId);
-				
-				buffer.putInt(chunk.offsetX / 64);
-				buffer.putInt(chunk.offsetY / 64);
-				
-				buffer.putInt(objectMap.length);
-				buffer.put(objectMap);
-				
-				buffer.putInt(tileMap.length);
-				buffer.put(tileMap);
-				
-			}
-		}
-		
-		return Arrays.copyOf(buffer.array(), buffer.position());
+		return encode(chunks, false);
 	}
-	
+
 	public static byte[] encodeShallow(List<Chunk> chunks) {
-		ByteBuffer buffer = ByteBuffer.allocate(5_000_000);//5mb
-		buffer.putInt(chunks.size());
-		for(Chunk chunk : chunks) {
-			if(chunk.hasLoaded()) {
-				byte[] objectMap = chunk.objectMapData;
-				byte[] tileMap = chunk.tileMapData;
-				
-				
-				buffer.putInt(chunk.objectMapId);
-				buffer.putInt(chunk.tileMapId);
-				
-				buffer.putInt(chunk.offsetX / 64);
-				buffer.putInt(chunk.offsetY / 64);
-				
-				buffer.putInt(objectMap.length);
-				buffer.put(objectMap);
-				
-				buffer.putInt(tileMap.length);
-				buffer.put(tileMap);
-				
+		return encode(chunks, true);
+	}
+
+	private static byte[] encode(List<Chunk> chunks, boolean shallow) {
+		ByteBuffer buffer = ByteBuffer.allocate(5_000_000);
+		buffer.putInt(0);
+		int written = 0;
+		for (Chunk chunk : chunks) {
+			if (!chunk.hasLoaded()) {
+				continue;
 			}
+
+			byte[] objectMap = shallow ? chunk.objectMapData : chunk.scenegraph.saveObjects(chunk);
+			byte[] tileMap = shallow ? chunk.tileMapData : chunk.mapRegion.save_terrain_block(chunk);
+
+			buffer.putInt(chunk.objectMapId);
+			buffer.putInt(chunk.tileMapId);
+			buffer.putInt(chunk.offsetX / 64);
+			buffer.putInt(chunk.offsetY / 64);
+			buffer.putInt(objectMap.length);
+			buffer.put(objectMap);
+			buffer.putInt(tileMap.length);
+			buffer.put(tileMap);
+			written++;
 		}
-		
+
+		buffer.putInt(0, written);
 		return Arrays.copyOf(buffer.array(), buffer.position());
 	}
 

@@ -47,7 +47,10 @@ public class WorldEditorUiTest {
         return null;
     }
     private void click(String text) throws Exception {
-        JButton button=component(frame,JButton.class,text);assertNotNull(text,button);
+        click(frame,text);
+    }
+    private void click(Container parent,String text) throws Exception {
+        JButton button=component(parent,JButton.class,text);assertNotNull(text,button);
         assertTrue(text+" is enabled",button.isEnabled());
         SwingUtilities.invokeLater(button::doClick);
         // A modal chooser runs a nested event loop, so this barrier works for
@@ -68,6 +71,18 @@ public class WorldEditorUiTest {
         idle();
     }
     private JsonObject project() throws Exception { return (JsonObject)field(editor,"project"); }
+    private static void position(Object pane,int x,int y) throws Exception {
+        JSpinner xControl=(JSpinner)field(pane,"x"), yControl=(JSpinner)field(pane,"y");
+        edt(() -> {xControl.setValue(x); yControl.setValue(y);});
+    }
+    private static void moveToTile(Robot robot,MapCanvas map,int x,int y) {
+        Point origin=map.getLocationOnScreen(), tile=map.screen(x,y);
+        robot.mouseMove(origin.x+tile.x+3,origin.y+tile.y+3);
+    }
+    private static void selectTiles(Robot robot,MapCanvas map,int x,int y,int endX,int endY) {
+        moveToTile(robot,map,x,y); robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
+        moveToTile(robot,map,endX,endY); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK); robot.waitForIdle();
+    }
 
     @Test public void selectsCopiesPastesUndoesSavesAndImportsThroughTheDesktop() throws Exception {
         Assume.assumeTrue(Boolean.getBoolean("xyren.ui.test") && !GraphicsEnvironment.isHeadless());
@@ -87,19 +102,46 @@ public class WorldEditorUiTest {
         idle();newProject("Desktop round trip");
         Object donor=field(editor,"donor"), destination=field(editor,"destination");
         JComboBox<?> sources=(JComboBox<?>)field(donor,"source");
-        edt(() -> sources.setSelectedIndex(0)); // The retained Emps cache.
-        JPanel header=(JPanel)field(donor,"header");
-        SwingUtilities.invokeLater(() -> component(header,JButton.class,"Load").doClick());
-        edt(() -> {});
-        idle();
+        JPanel donorHeader=(JPanel)field(donor,"header"), targetHeader=(JPanel)field(destination,"header");
         MapCanvas sourceMap=(MapCanvas)field(donor,"canvas"), targetMap=(MapCanvas)field(destination,"canvas");
+        JComboBox<?> bases=(JComboBox<?>)field(editor,"base");
+        Object appliedBase=bases.getSelectedItem();
+        edt(() -> {
+            for (int i=0; i<bases.getItemCount(); i++) if (bases.getItemAt(i).toString().contains("Near Reality")) {
+                bases.setSelectedIndex(i); break;
+            }
+        });
+        assertNotSame(appliedBase,bases.getSelectedItem());
+        position(destination,96,1952); // Xyren region 286 is absent from the pending Near Reality base.
+        click(targetHeader,"Load");idle();
+        assertNotNull("An unapplied base selection must leave the Xyren view intact",targetMap.tile(96,1952));
+        edt(() -> bases.setSelectedItem(appliedBase));
+        position(destination,3220,3220);click(targetHeader,"Load");idle();
+        edt(() -> sources.setSelectedIndex(0)); // The retained Emps cache.
+        click(donorHeader,"Load");idle();
         waitFor(() -> sourceMap.tile(3212,3215)!=null);
         Robot robot=new Robot();robot.setAutoDelay(60);
-        Point origin=sourceMap.getLocationOnScreen(), a=sourceMap.screen(3212,3215), b=sourceMap.screen(3213,3216);
-        robot.mouseMove(origin.x+a.x+3,origin.y+a.y+3);robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
-        robot.mouseMove(origin.x+b.x+3,origin.y+b.y+3);robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);robot.waitForIdle();
-        assertEquals(new Rectangle(3212,3215,2,2),sourceMap.selection);
+        Rectangle selection=new Rectangle(3212,3215,2,2);
+        selectTiles(robot,sourceMap,3212,3215,3213,3216);
+        assertEquals(selection,sourceMap.selection);
+        Point beforeFailedLoad=sourceMap.screen(3212,3215);
+        position(donor,16383,16383);click(donorHeader,"Load");waitFor(() -> dialog()!=null);
+        JDialog failedLoad=dialog();
+        edt(() -> component(failedLoad,JButton.class,"OK").doClick());
+        assertEquals(beforeFailedLoad,sourceMap.screen(3212,3215));
+        assertEquals(selection,sourceMap.selection);
+        edt(() -> sources.setSelectedIndex(1));
+        assertNull("Changing the donor clears the previous map",sourceMap.tile(3212,3215));
+        assertNull("Changing the donor clears the previous selection",sourceMap.selection);
+        edt(() -> sources.setSelectedIndex(0));
+        position(donor,3220,3220);click(donorHeader,"Load");idle();
+        selectTiles(robot,sourceMap,3212,3215,3213,3216);
+        moveToTile(robot,targetMap,3215,3215);
+        robot.mousePress(InputEvent.BUTTON3_DOWN_MASK);robot.mouseRelease(InputEvent.BUTTON3_DOWN_MASK);robot.waitForIdle();
+        assertEquals("Picking a paste anchor preserves the donor selection",donor,field(editor,"active"));
+        position(destination,16383,16383); // Pending coordinate changes should not move an edit refresh.
         click("Copy");idle();waitFor(() -> {try{return !project().get("clipboard").isJsonNull();}catch(Exception e){return false;}});
+        assertNotNull("Copy refresh preserves the displayed destination",targetMap.tile(3215,3215));
         edt(() -> {try {((JSpinner)field(editor,"pasteX")).setValue(12223);((JSpinner)field(editor,"pasteY")).setValue(12223);}catch(Exception e){throw new RuntimeException(e);}});
         click("Paste");idle();waitFor(() -> targetMap.tile(12223,12223)!=null);
         assertEquals("reference",targetMap.tile(12223,12223).get(5).getAsString());
@@ -111,12 +153,15 @@ public class WorldEditorUiTest {
         edt(() -> {chooser.setSelectedFile(save.toFile());chooser.approveSelection();});
         waitFor(() -> Files.isRegularFile(save));idle();
         String first=project().get("id").getAsString();
+        selectTiles(robot,targetMap,12223,12223,12224,12224);
+        assertNotNull(targetMap.selection);
         click("Import project");waitFor(() -> dialog()!=null);
         JDialog importDialog=dialog();JFileChooser importChooser=component(importDialog,JFileChooser.class,null);
         edt(() -> {importChooser.setSelectedFile(save.toFile());importChooser.approveSelection();});
         idle();waitFor(() -> {try{return !project().get("id").getAsString().equals(first);}catch(Exception e){return false;}});
         idle();
         assertEquals("reference",targetMap.tile(12223,12223).get(5).getAsString());
+        assertNull("Opening an imported project clears the previous project's selection",targetMap.selection);
         Path screenshot=Paths.get(root,"docs/desktop-round-trip.png");Files.createDirectories(screenshot.getParent());
         ImageIO.write(robot.createScreenCapture(frame.getBounds()),"png",screenshot.toFile());
     }

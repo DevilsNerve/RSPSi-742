@@ -195,7 +195,7 @@
                                              <contextMenu>
                                                 <ContextMenu>
                                                    <items>
-                                                      <MenuItem fx:id="setTileHeightMenuItem1" mnemonicParsing="false" text="Set brush size" />
+                                                      <MenuItem mnemonicParsing="false" onAction="#setBrushSize" text="Set brush size" />
                                                    </items>
                                                 </ContextMenu>
                                              </contextMenu>
